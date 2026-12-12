@@ -1,3 +1,6 @@
 node_modules/
 *.log
 .env
+*.db
+__pycache__/
+.venv/
