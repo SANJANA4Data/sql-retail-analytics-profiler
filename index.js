@@ -16,17 +16,40 @@ const rl = readline.createInterface({
   output: process.stdout
 });
 
+// Retail-specific patterns to detect
+const RETAIL_PATTERNS = {
+  sales: /(sales|revenue|transaction|order|purchase|basket|cart)/i,
+  inventory: /(inventory|stock|supply|replenish|warehouse|on_hand)/i,
+  customer: /(customer|shopper|buyer|client|loyalty|rfm|segment)/i,
+  product: /(product|item|sku|category|department|brand|merchandise)/i,
+  store: /(store|location|branch|outlet|region|district|territory)/i,
+  time: /(date|time|day|week|month|quarter|year|period|seasonal)/i,
+  pricing: /(price|cost|margin|markup|discount|promotion|markdown)/i,
+  kpi: /(kpi|metric|measure|kpi_|gmv|aov|conversion|retention|churn)/i
+};
+
 // Simple SQL query profiler
 function profileQuery(query) {
+  const lowerQuery = query.toLowerCase();
+  const detectedPatterns = {};
+
+  for (const [key, pattern] of Object.entries(RETAIL_PATTERNS)) {
+    detectedPatterns[key] = pattern.test(query);
+  }
+
   const stats = {
     query,
     length: query.length,
-    hasSelect: query.toLowerCase().includes('select'),
-    hasWhere: query.toLowerCase().includes('where'),
-    hasJoin: query.toLowerCase().includes('join'),
-    hasGroupBy: query.toLowerCase().includes('group by'),
-    hasOrderBy: query.toLowerCase().includes('order by'),
-    hasLimit: query.toLowerCase().includes('limit'),
+    hasSelect: lowerQuery.includes('select'),
+    hasWhere: lowerQuery.includes('where'),
+    hasJoin: lowerQuery.includes('join'),
+    hasGroupBy: lowerQuery.includes('group by'),
+    hasOrderBy: lowerQuery.includes('order by'),
+    hasLimit: lowerQuery.includes('limit'),
+    hasHaving: lowerQuery.includes('having'),
+    hasWindow: lowerQuery.includes('over (') || lowerQuery.includes('partition by'),
+    hasSubquery: (lowerQuery.match(/\(/g) || []).length > (lowerQuery.match(/\)/g) || []).length,
+    detectedPatterns,
     estimatedCost: Math.floor(Math.random() * 100) + 1
   };
   return stats;
@@ -43,8 +66,17 @@ function generateReport(queries) {
   const hasGroupBys = queries.filter(q => q.toLowerCase().includes('group by')).length;
   const hasOrders = queries.filter(q => q.toLowerCase().includes('order by')).length;
   const hasLimits = queries.filter(q => q.toLowerCase().includes('limit')).length;
+  const hasHavings = queries.filter(q => q.toLowerCase().includes('having')).length;
+  const hasWindows = queries.filter(q => q.toLowerCase().includes('over (') || q.toLowerCase().includes('partition by')).length;
+  const hasSubqueries = queries.filter(q => (q.toLowerCase().match(/\(/g) || []).length > (q.toLowerCase().match(/\)/g) || []).length).length;
 
   const avgLength = totalQueries > 0 ? totalChars / totalQueries : 0;
+
+  // Pattern detection across all queries
+  const patternCounts = {};
+  for (const key of Object.keys(RETAIL_PATTERNS)) {
+    patternCounts[key] = queries.filter(q => RETAIL_PATTERNS[key].test(q)).length;
+  }
 
   return {
     totalQueries,
@@ -56,6 +88,10 @@ function generateReport(queries) {
     hasGroupBys,
     hasOrders,
     hasLimits,
+    hasHavings,
+    hasWindows,
+    hasSubqueries,
+    patternCounts,
     estimatedTotalCost: queries.reduce((sum, q) => sum + profileQuery(q).estimatedCost, 0)
   };
 }
@@ -90,8 +126,7 @@ function processInput(input) {
   }
 
   if (trimmed.startsWith('--profile') || trimmed.startsWith('-p')) {
-    const query = trimmed.replace(/^--profile\s*/i).replace(/^-p\s*/i).trim() ||
-                  trimmed.replace(/^--profile\s*/i).replace(/^-p\s*/i).trim();
+    const query = trimmed.replace(/^--profile\s*/i, '').replace(/^-p\s*/i, '').trim();
     if (query) {
       const stats = profileQuery(query);
       console.log('\nQuery Profiler Results:');
@@ -104,7 +139,16 @@ function processInput(input) {
       console.log(`Contains GROUP BY: ${stats.hasGroupBy}`);
       console.log(`Contains ORDER BY: ${stats.hasOrderBy}`);
       console.log(`Contains LIMIT: ${stats.hasLimit}`);
+      console.log(`Contains HAVING: ${stats.hasHaving}`);
+      console.log(`Contains Window Function: ${stats.hasWindow}`);
+      console.log(`Contains Subquery: ${stats.hasSubquery}`);
       console.log(`Estimated Cost: ${stats.estimatedCost}`);
+      console.log('\nRetail Domain Detection:');
+      for (const [key, detected] of Object.entries(stats.detectedPatterns)) {
+        if (detected) {
+          console.log(`  ${key}: ✓`);
+        }
+      }
     } else {
       console.log('Error: No query provided. Use --help for usage.');
     }
@@ -113,7 +157,7 @@ function processInput(input) {
   }
 
   if (trimmed.startsWith('--analyze') || trimmed.startsWith('-a')) {
-    const filename = trimmed.replace(/^--analyze\s*/i).replace(/^-a\s*/i).trim();
+    const filename = trimmed.replace(/^--analyze\s*/i, '').replace(/^-a\s*/i, '').trim();
     if (filename) {
       analyzeFile(filename);
     } else {
@@ -138,9 +182,16 @@ function analyzeFile(filename) {
   }
 
   const content = fs.readFileSync(fullPath, 'utf-8');
-  const queries = content.split('\n')
-    .filter(line => line.trim() && !line.trim().startsWith('--'))
-    .map(line => line.trim());
+  // Split by semicolons to separate actual SQL statements, removing comment lines
+  const cleanedContent = content
+    .split('\n')
+    .filter(line => !line.trim().startsWith('--'))
+    .join('\n');
+
+  const queries = cleanedContent
+    .split(';')
+    .map(q => q.trim())
+    .filter(q => q.length > 0);
 
   if (queries.length === 0) {
     console.log('No queries found in the file.');
@@ -162,6 +213,13 @@ function analyzeFile(filename) {
   console.log(`  Queries with GROUP BY: ${report.hasGroupBys}/${report.totalQueries}`);
   console.log(`  Queries with ORDER BY: ${report.hasOrders}/${report.totalQueries}`);
   console.log(`  Queries with LIMIT: ${report.hasLimits}/${report.totalQueries}`);
+  console.log(`  Queries with HAVING: ${report.hasHavings}/${report.totalQueries}`);
+  console.log(`  Queries with Window Functions: ${report.hasWindows}/${report.totalQueries}`);
+  console.log(`  Queries with Subqueries: ${report.hasSubqueries}/${report.totalQueries}`);
+  console.log(`\nRetail Domain Coverage:`);
+  for (const [key, count] of Object.entries(report.patternCounts)) {
+    console.log(`  ${key}: ${count}/${report.totalQueries} queries`);
+  }
   console.log(`\nEstimated total cost: ${report.estimatedTotalCost}`);
 }
 
