@@ -52,7 +52,90 @@ function profileQuery(query) {
     detectedPatterns,
     estimatedCost: Math.floor(Math.random() * 100) + 1
   };
+
+  // Generate optimization recommendations
+  stats.recommendations = generateRecommendations(query, lowerQuery, stats);
+
   return stats;
+}
+
+// Generate optimization recommendations
+function generateRecommendations(query, lowerQuery, stats) {
+  const recommendations = [];
+
+  // Check for missing LIMIT on potentially large result sets
+  if (stats.hasOrderBy && !stats.hasLimit && lowerQuery.includes('select')) {
+    recommendations.push({
+      type: 'performance',
+      severity: 'medium',
+      message: 'Consider adding LIMIT clause to prevent large result sets from ORDER BY'
+    });
+  }
+
+  // Check for missing WHERE on large table scans
+  if (!stats.hasWhere && lowerQuery.includes('select') && (lowerQuery.includes('join') || lowerQuery.includes('group by'))) {
+    recommendations.push({
+      type: 'performance',
+      severity: 'high',
+      message: 'Query may scan entire tables - consider adding WHERE filters for date ranges or other predicates'
+    });
+  }
+
+  // Check for SELECT *
+  if (lowerQuery.includes('select *')) {
+    recommendations.push({
+      type: 'performance',
+      severity: 'medium',
+      message: 'Avoid SELECT * - specify only needed columns to reduce I/O and network overhead'
+    });
+  }
+
+  // Check for functions on indexed columns in WHERE
+  if (lowerQuery.match(/where\s+\w+\s*\(/) || lowerQuery.match(/where\s+\w+\s*\w+\s*\(/)) {
+    recommendations.push({
+      type: 'performance',
+      severity: 'high',
+      message: 'Functions on columns in WHERE clause prevent index usage - consider range queries instead'
+    });
+  }
+
+  // Check for missing indexes hint on JOIN columns
+  if (stats.hasJoin && !stats.hasWhere) {
+    recommendations.push({
+      type: 'performance',
+      severity: 'medium',
+      message: 'JOINs without WHERE filters may cause full table scans - ensure JOIN columns are indexed'
+    });
+  }
+
+  // Retail-specific: time-series queries should use date partitioning
+  if (stats.detectedPatterns.time && stats.detectedPatterns.sales) {
+    recommendations.push({
+      type: 'retail',
+      severity: 'medium',
+      message: 'Retail time-series queries benefit from date partitioning and clustering on transaction_date'
+    });
+  }
+
+  // Retail-specific: inventory queries with low movement
+  if (stats.detectedPatterns.inventory && lowerQuery.includes('having') && lowerQuery.includes('sum')) {
+    recommendations.push({
+      type: 'retail',
+      severity: 'low',
+      message: 'Slow-moving inventory analysis - consider materialized views for daily/weekly aggregations'
+    });
+  }
+
+  // Customer segmentation queries
+  if (stats.detectedPatterns.customer && stats.hasWindow) {
+    recommendations.push({
+      type: 'retail',
+      severity: 'low',
+      message: 'RFM/customer segmentation with window functions - consider pre-computed customer features table'
+    });
+  }
+
+  return recommendations;
 }
 
 // Generate a report
@@ -149,6 +232,15 @@ function processInput(input) {
           console.log(`  ${key}: ✓`);
         }
       }
+
+      // Show recommendations
+      if (stats.recommendations && stats.recommendations.length > 0) {
+        console.log('\nOptimization Recommendations:');
+        stats.recommendations.forEach((rec, i) => {
+          const severity = rec.severity.toUpperCase();
+          console.log(`  ${i + 1}. [${severity}] ${rec.message}`);
+        });
+      }
     } else {
       console.log('Error: No query provided. Use --help for usage.');
     }
@@ -221,6 +313,27 @@ function analyzeFile(filename) {
     console.log(`  ${key}: ${count}/${report.totalQueries} queries`);
   }
   console.log(`\nEstimated total cost: ${report.estimatedTotalCost}`);
+
+  // Show aggregate recommendations for file analysis
+  const allRecommendations = {};
+  for (const query of queries) {
+    const stats = profileQuery(query);
+    for (const rec of stats.recommendations) {
+      const key = `${rec.severity}:${rec.message}`;
+      if (!allRecommendations[key]) {
+        allRecommendations[key] = { ...rec, count: 0 };
+      }
+      allRecommendations[key].count++;
+    }
+  }
+
+  if (Object.keys(allRecommendations).length > 0) {
+    console.log('\nAggregate Optimization Recommendations:');
+    Object.values(allRecommendations).forEach((rec, i) => {
+      const severity = rec.severity.toUpperCase();
+      console.log(`  ${i + 1}. [${severity}] ${rec.message} (affects ${rec.count}/${report.totalQueries} queries)`);
+    });
+  }
 }
 
 console.log('\nSQL Retail Analytics Profiler');
